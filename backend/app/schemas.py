@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 class SpiralPoint(BaseModel):
     x: float
     y: float
-    t: float  # timestamp in ms
+    t: float
 
 
 class MotorAssessmentInput(BaseModel):
@@ -32,14 +32,18 @@ class CognitiveAssessmentInput(BaseModel):
     visual_or_motor_fatigue: bool = False
 
 
-class ModalityBranchResult(BaseModel):
-    modality: str
-    quality_score: float
-    probabilities: Dict[str, float]  # healthy, alzheimers_mci, parkinsons, ms
-    biomarkers: Dict[str, Any]
-    shap_contributions: List[Dict[str, Any]]
-    visual_xai_base64: Optional[str] = None
-    interpretation: str
+class SpeechNlpInput(BaseModel):
+    transcript: str = ""
+    duration_sec: float = Field(15.0, ge=2.0, le=180.0)
+    preset_profile: Optional[str] = None
+
+
+class OculomotorInput(BaseModel):
+    blink_rate_per_min: float = Field(15.5, ge=1.0, le=60.0)
+    saccade_latency_ms: float = Field(215.0, ge=100.0, le=1200.0)
+    smooth_pursuit_error_px: float = Field(12.0, ge=1.0, le=120.0)
+    facial_symmetry_pct: float = Field(94.0, ge=40.0, le=100.0)
+    preset_profile: Optional[str] = None
 
 
 class FusionAssessmentRequest(BaseModel):
@@ -53,3 +57,12 @@ class FusionAssessmentRequest(BaseModel):
     motor_result: Optional[Dict[str, Any]] = None
     mri_result: Optional[Dict[str, Any]] = None
     cognitive_result: Optional[Dict[str, Any]] = None
+    speech_nlp_result: Optional[Dict[str, Any]] = None
+    oculomotor_result: Optional[Dict[str, Any]] = None
+
+
+class PdfExportRequest(BaseModel):
+    fusion_result: Dict[str, Any]
+    voice_xai_base64: Optional[str] = None
+    motor_xai_base64: Optional[str] = None
+    mri_xai_base64: Optional[str] = None

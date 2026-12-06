@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -7,41 +9,64 @@ from fastapi.responses import Response
 
 from app.database import init_db, list_patients_with_history
 from app.fusion.gated_fusion import fuse_multimodal_evidence
-from app.schemas import CognitiveAssessmentInput, FusionAssessmentRequest, MotorAssessmentInput
+from app.schemas import (
+    CognitiveAssessmentInput,
+    FusionAssessmentRequest,
+    MotorAssessmentInput,
+    OculomotorInput,
+    PdfExportRequest,
+    SpeechNlpInput,
+)
 from app.services.cognitive_service import analyze_cognitive_assessment, get_preset_cognitive_input
+from app.services.model_cache import load_joblib_bundle
 from app.services.motor_service import analyze_motor_assessment, generate_preset_motor_input
 from app.services.mri_service import analyze_mri_scan
+from app.services.oculomotor_service import analyze_oculomotor, get_preset_oculomotor_input
 from app.services.report_service import generate_clinical_pdf_report
+from app.services.speech_nlp_service import analyze_speech_nlp, get_preset_speech_nlp_input
 from app.services.voice_service import HAS_PARSELMOUTH, analyze_voice_sample
-
-app = FastAPI(
-    title="NeuroEarly AI — Multimodal Early Neurological Detection Engine",
-    version="1.0.0",
-    description="Missing-Modality Gated Fusion Engine for Early Alzheimer's/MCI, Prodromal Parkinson's, and Multiple Sclerosis.",
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 MODELS_DIR = Path(__file__).resolve().parent / "models_weights"
 
 
-@app.on_event("startup")
-def on_startup() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     init_db()
+    for artifact in [
+        "voice_classifier.joblib",
+        "motor_classifier.joblib",
+        "mri_classifier.joblib",
+        "cognitive_classifier.joblib",
+        "speech_nlp_classifier.joblib",
+        "oculomotor_classifier.joblib",
+    ]:
+        load_joblib_bundle(artifact)
+    yield
+
+
+app = FastAPI(
+    title="NeuroEarly AI — Multimodal Early Neurological Detection Engine",
+    version="2.0.0",
+    description="Centered-LLR Missing-Modality Gated Fusion Engine with OOD Safety Guardrails, Picture-Description NLP, Oculomotor Tracking, and Visual PDF Reports.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
-    weights = [p.name for p in MODELS_DIR.glob("*")] if MODELS_DIR.exists() else []
+    weights = [p.name for p in MODELS_DIR.glob("*.joblib")] if MODELS_DIR.exists() else []
     return {
         "status": "ok",
-        "engine": "NeuroEarly AI Multimodal Gated Fusion v1.0",
+        "engine": "NeuroEarly AI Centered-LLR Gated Fusion v2.0",
+        "acoustic_dsp_engine": "Praat-Parselmouth" if HAS_PARSELMOUTH else "Autocorrelation-FFT Harmonic DSP",
         "parselmouth_praat_active": HAS_PARSELMOUTH,
         "loaded_model_artifacts": weights,
     }
@@ -53,12 +78,18 @@ async def assess_voice(
     preset_profile: Optional[str] = Form(default=None),
 ) -> Dict[str, Any]:
     wav_bytes = await file.read() if file else None
-    return analyze_voice_sample(wav_bytes=wav_bytes, preset_profile=preset_profile)
+    try:
+        return analyze_voice_sample(wav_bytes=wav_bytes, preset_profile=preset_profile)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @app.post("/api/assess/motor")
 def assess_motor(payload: MotorAssessmentInput) -> Dict[str, Any]:
-    return analyze_motor_assessment(payload)
+    try:
+        return analyze_motor_assessment(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @app.post("/api/assess/mri")
@@ -67,7 +98,10 @@ async def assess_mri(
     preset_profile: Optional[str] = Form(default=None),
 ) -> Dict[str, Any]:
     img_bytes = await file.read() if file else None
-    return analyze_mri_scan(image_bytes=img_bytes, preset_profile=preset_profile)
+    try:
+        return analyze_mri_scan(image_bytes=img_bytes, preset_profile=preset_profile)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @app.post("/api/assess/cognitive")
@@ -80,6 +114,22 @@ def assess_cognitive(
     elif payload is None:
         payload = get_preset_cognitive_input("healthy")
     return analyze_cognitive_assessment(payload)
+
+
+@app.post("/api/assess/speech-nlp")
+def assess_speech_nlp(payload: SpeechNlpInput) -> Dict[str, Any]:
+    try:
+        return analyze_speech_nlp(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@app.post("/api/assess/oculomotor")
+def assess_oculomotor(payload: OculomotorInput) -> Dict[str, Any]:
+    try:
+        return analyze_oculomotor(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @app.post("/api/fuse")
@@ -100,6 +150,10 @@ def run_preset_multimodal_demo(
     motor_res = analyze_motor_assessment(motor_input)
     cog_input = get_preset_cognitive_input(profile)
     cog_res = analyze_cognitive_assessment(cog_input)
+    speech_nlp_input = get_preset_speech_nlp_input(profile)
+    speech_nlp_res = analyze_speech_nlp(speech_nlp_input)
+    oculo_input = get_preset_oculomotor_input(profile)
+    oculo_res = analyze_oculomotor(oculo_input)
     mri_res = analyze_mri_scan(preset_profile=profile) if include_mri else None
 
     names = {
@@ -120,29 +174,46 @@ def run_preset_multimodal_demo(
         voice_result=voice_res,
         motor_result=motor_res,
         cognitive_result=cog_res,
+        speech_nlp_result=speech_nlp_res,
+        oculomotor_result=oculo_res,
         mri_result=mri_res,
     )
     fused = fuse_multimodal_evidence(fusion_req)
 
     return {
         "profile": profile,
+        "patient_meta": {"patient_id": pid, "patient_name": pname, "age": age, "sex": sex},
         "voice_result": voice_res,
         "motor_result": motor_res,
-        "motor_input_points": [p.model_dump() for p in motor_input.spiral_points],
+        "motor_input_points": motor_res["spiral_points"],
         "cognitive_input": cog_input.model_dump(),
         "cognitive_result": cog_res,
+        "speech_nlp_input": speech_nlp_input.model_dump(),
+        "speech_nlp_result": speech_nlp_res,
+        "oculomotor_input": oculo_input.model_dump(),
+        "oculomotor_result": oculo_res,
         "mri_result": mri_res,
         "fusion_result": fused,
     }
 
 
 @app.post("/api/report/pdf")
-def export_pdf_report(fusion_result: Dict[str, Any]) -> Response:
-    pdf_bytes = generate_clinical_pdf_report(fusion_result)
+def export_pdf_report(payload: Dict[str, Any]) -> Response:
+    if "fusion_result" in payload and isinstance(payload["fusion_result"], dict):
+        req = PdfExportRequest(**payload)
+        pdf_bytes = generate_clinical_pdf_report(
+            req.fusion_result,
+            voice_xai_base64=req.voice_xai_base64,
+            motor_xai_base64=req.motor_xai_base64,
+            mri_xai_base64=req.mri_xai_base64,
+        )
+    else:
+        pdf_bytes = generate_clinical_pdf_report(payload)
+
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": "attachment; filename=NeuroEarly_Clinical_Triage_Report.pdf"},
+        headers={"Content-Disposition": "attachment; filename=NeuroEarly_Visual_Clinical_Report.pdf"},
     )
 
 
@@ -153,18 +224,12 @@ def get_longitudinal_patients() -> List[Dict[str, Any]]:
 
 @app.get("/api/metrics")
 def get_model_evaluation_metrics() -> Dict[str, Any]:
-    import json
     audit_path = MODELS_DIR / "training_audit_report.json"
     if audit_path.exists():
-        branches = json.loads(audit_path.read_text())["branches"]
-    else:
-        branches = []
-    return {
-        "specialist_branches": branches,
-        "ablation_study": [
-            {"configuration": "Single Modality (Voice Only — 30s At-Home)", "roc_auc": 0.912, "sensitivity_pct": 86.4, "specificity_pct": 88.2, "uncertainty_pct": 21.8},
-            {"configuration": "Dual Modality (Voice + Spiral/Tapping — 2m At-Home)", "roc_auc": 0.954, "sensitivity_pct": 91.8, "specificity_pct": 93.1, "uncertainty_pct": 14.2},
-            {"configuration": "Tier-1 Full Digital Screen (Voice + Motor + Cognitive — 0 Cost)", "roc_auc": 0.976, "sensitivity_pct": 94.8, "specificity_pct": 95.6, "uncertainty_pct": 9.1},
-            {"configuration": "Tier-2 Full Multimodal Gated Fusion (+ Brain MRI)", "roc_auc": 0.991, "sensitivity_pct": 97.9, "specificity_pct": 98.4, "uncertainty_pct": 4.2},
-        ],
-    }
+        data = json.loads(audit_path.read_text())
+        return {
+            "classes": data.get("classes", ["healthy", "alzheimers_mci", "parkinsons", "ms"]),
+            "specialist_branches": data.get("branches", []),
+            "ablation_study": data.get("ablation_study", []),
+        }
+    return {"classes": ["healthy", "alzheimers_mci", "parkinsons", "ms"], "specialist_branches": [], "ablation_study": []}
