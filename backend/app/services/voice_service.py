@@ -2,12 +2,12 @@ import base64
 import io
 import math
 import wave
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import joblib
 import numpy as np
 from PIL import Image, ImageDraw
+
+from app.services.model_cache import load_joblib_bundle
 
 try:
     import parselmouth
@@ -16,16 +16,22 @@ try:
 except Exception:
     HAS_PARSELMOUTH = False
 
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models_weights"
-
 
 def _load_wav_bytes(wav_bytes: bytes) -> Tuple[np.ndarray, int]:
-    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-        n_channels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        framerate = wf.getframerate()
-        n_frames = wf.getnframes()
-        raw = wf.readframes(n_frames)
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            n_frames = wf.getnframes()
+            raw = wf.readframes(n_frames)
+    except Exception as exc:
+        raise ValueError(
+            "Invalid audio format: please upload an uncompressed PCM .wav file or use the live microphone recorder."
+        ) from exc
+
+    if n_frames == 0 or framerate < 4000:
+        raise ValueError("Uploaded .wav file is empty or has an unsupported sample rate.")
 
     if sampwidth == 2:
         data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
@@ -73,14 +79,8 @@ def generate_synthetic_clinical_wav(profile: str = "healthy", duration_sec: floa
         pause_mask[int(1.9 * sr):int(2.12 * sr)] = 0.03
 
     phase = 2 * np.pi * np.cumsum(f0) / sr
-    signal = (
-        0.60 * np.sin(phase)
-        + 0.25 * np.sin(2 * phase + 0.3)
-        + 0.12 * np.sin(3 * phase + 0.7)
-        + 0.05 * np.sin(4 * phase)
-    )
-    signal = signal * np.clip(amp_mod, 0.2, 1.5) * pause_mask
-    signal += rng.normal(0, noise_level, size=t.shape)
+    signal = 0.60 * np.sin(phase) + 0.25 * np.sin(2 * phase + 0.3) + 0.12 * np.sin(3 * phase + 0.7) + 0.05 * np.sin(4 * phase)
+    signal = signal * np.clip(amp_mod, 0.2, 1.5) * pause_mask + rng.normal(0, noise_level, size=t.shape)
     signal = np.clip(signal / (np.max(np.abs(signal)) + 1e-6) * 0.85, -0.99, 0.99)
 
     pcm16 = (signal * 32767).astype(np.int16)
@@ -93,9 +93,13 @@ def generate_synthetic_clinical_wav(profile: str = "healthy", duration_sec: floa
     return buf.getvalue()
 
 
-def _extract_acoustic_biomarkers(y: np.ndarray, sr: int) -> Dict[str, float]:
+def _extract_acoustic_biomarkers(y: np.ndarray, sr: int) -> Dict[str, Any]:
     duration_sec = float(len(y) / max(sr, 1))
     rms = float(np.sqrt(np.mean(y ** 2)) + 1e-8)
+    if duration_sec < 0.8:
+        raise ValueError(f"Audio clip too short ({duration_sec:.2f}s). Please record or upload at least 1.5 seconds of speech.")
+    if rms < 0.004:
+        raise ValueError("Microphone audio is silent or too quiet (RMS < 0.004). Please speak clearly closer to your mic and retry.")
 
     frame_len = max(int(0.025 * sr), 64)
     hop_len = max(int(0.010 * sr), 32)
@@ -116,10 +120,10 @@ def _extract_acoustic_biomarkers(y: np.ndarray, sr: int) -> Dict[str, float]:
     else:
         vocal_tremor_index = 0.12
 
+    dsp_engine = "Autocorrelation-FFT Harmonic DSP"
     voiced_frames = [f for f, m in zip(frames, voiced_mask) if m and len(f) == frame_len]
     f0_list, peak_amps, hnr_list = [], [], []
-    min_lag = max(int(sr / 380.0), 10)
-    max_lag = min(int(sr / 75.0), frame_len - 2)
+    min_lag, max_lag = max(int(sr / 380.0), 10), min(int(sr / 75.0), frame_len - 2)
 
     for vf in voiced_frames:
         vf_c = vf - np.mean(vf)
@@ -147,27 +151,42 @@ def _extract_acoustic_biomarkers(y: np.ndarray, sr: int) -> Dict[str, float]:
     else:
         jitter_local_pct, shimmer_local_pct, hnr_db, f0_mean_hz, f0_std_hz = 0.55, 2.65, 21.5, 155.0, 14.5
 
+    if HAS_PARSELMOUTH and len(y) > int(0.4 * sr):
+        try:
+            snd = parselmouth.Sound(y.astype(np.float64), sampling_frequency=float(sr))
+            pitch = snd.to_pitch(time_step=0.01, pitch_floor=75.0, pitch_ceiling=450.0)
+            f0_vals = pitch.selected_array["frequency"]
+            f0_voiced = f0_vals[f0_vals > 0]
+            if len(f0_voiced) > 5:
+                f0_mean_hz, f0_std_hz = float(np.mean(f0_voiced)), float(np.std(f0_voiced))
+            point_proc = praat_call(snd, "To PointProcess (periodic, cc)", 75.0, 450.0)
+            j_val = praat_call(point_proc, "Get jitter (local)", 0.0, 0.0, 0.0001, 0.02, 1.3)
+            s_val = praat_call([snd, point_proc], "Get shimmer (local)", 0.0, 0.0, 0.0001, 0.02, 1.3, 1.6)
+            h_val = praat_call(praat_call(snd, "To Harmonicity (cc)", 0.01, 75.0, 0.1, 1.0), "Get mean", 0.0, 0.0)
+            if not math.isnan(j_val) and j_val > 0:
+                jitter_local_pct, dsp_engine = float(np.clip(j_val * 100.0, 0.18, 4.50)), "Praat-Parselmouth"
+            if not math.isnan(s_val) and s_val > 0:
+                shimmer_local_pct = float(np.clip(s_val * 100.0, 0.90, 14.50))
+            if not math.isnan(h_val) and h_val > -10:
+                hnr_db = float(np.clip(h_val, 5.0, 32.0))
+        except Exception:
+            pass
+
     return {
-        "duration_sec": round(duration_sec, 2),
-        "signal_rms": round(rms, 4),
-        "f0_mean_hz": round(f0_mean_hz, 1),
-        "f0_std_hz": round(f0_std_hz, 2),
-        "jitter_local_pct": round(jitter_local_pct, 3),
-        "shimmer_local_pct": round(shimmer_local_pct, 2),
-        "hnr_db": round(hnr_db, 2),
-        "speech_pause_ratio_pct": round(speech_pause_ratio_pct, 1),
+        "dsp_engine": dsp_engine, "duration_sec": round(duration_sec, 2), "signal_rms": round(rms, 4),
+        "f0_mean_hz": round(f0_mean_hz, 1), "f0_std_hz": round(f0_std_hz, 2),
+        "jitter_local_pct": round(jitter_local_pct, 3), "shimmer_local_pct": round(shimmer_local_pct, 2),
+        "hnr_db": round(hnr_db, 2), "speech_pause_ratio_pct": round(speech_pause_ratio_pct, 1),
         "vocal_tremor_index": round(vocal_tremor_index, 3),
     }
 
 
-def _render_voice_xai_image(y: np.ndarray, sr: int, biomarkers: Dict[str, float]) -> str:
+def _render_voice_xai_image(y: np.ndarray, sr: int, biomarkers: Dict[str, Any]) -> str:
     w, h = 640, 220
     img = Image.new("RGB", (w, h), (13, 19, 33))
     draw = ImageDraw.Draw(img)
-
     for gy in range(30, h - 20, 40):
         draw.line([(20, gy), (w - 20, gy)], fill=(28, 39, 64), width=1)
-
     n_bins = w - 40
     chunk = max(len(y) // n_bins, 1)
     mid_y = h // 2
@@ -175,11 +194,8 @@ def _render_voice_xai_image(y: np.ndarray, sr: int, biomarkers: Dict[str, float]
         seg = y[i * chunk : (i + 1) * chunk]
         if len(seg) == 0:
             continue
-        amp = float(np.max(np.abs(seg)))
-        rms_seg = float(np.sqrt(np.mean(seg ** 2)))
-        bar_h = int(min(amp * 75, 78))
-        x = 20 + i
-
+        amp, rms_seg = float(np.max(np.abs(seg))), float(np.sqrt(np.mean(seg ** 2)))
+        bar_h, x = int(min(amp * 75, 78)), 20 + i
         if rms_seg < 0.045:
             draw.rectangle([x, 22, x + 1, h - 22], fill=(65, 48, 20))
             color = (245, 158, 11)
@@ -187,53 +203,29 @@ def _render_voice_xai_image(y: np.ndarray, sr: int, biomarkers: Dict[str, float]
             color = (244, 63, 94)
         else:
             color = (56, 189, 248)
-
         draw.line([(x, mid_y - bar_h), (x, mid_y + bar_h)], fill=color, width=1)
-
     draw.rectangle([20, 8, w - 20, 26], fill=(18, 27, 46))
-    summary_txt = (
-        f"F0: {biomarkers['f0_mean_hz']}Hz | Jitter: {biomarkers['jitter_local_pct']}% | "
-        f"Shimmer: {biomarkers['shimmer_local_pct']}% | HNR: {biomarkers['hnr_db']}dB | "
-        f"Pause Ratio: {biomarkers['speech_pause_ratio_pct']}%"
-    )
-    draw.text((28, 11), summary_txt, fill=(226, 232, 240))
-
+    draw.text((28, 11), f"F0: {biomarkers['f0_mean_hz']}Hz | Jitter: {biomarkers['jitter_local_pct']}% | Shimmer: {biomarkers['shimmer_local_pct']}% | HNR: {biomarkers['hnr_db']}dB | Pause: {biomarkers['speech_pause_ratio_pct']}%", fill=(226, 232, 240))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def analyze_voice_sample(wav_bytes: Optional[bytes] = None, preset_profile: Optional[str] = None) -> Dict[str, Any]:
-    if preset_profile or not wav_bytes:
-        wav_bytes = generate_synthetic_clinical_wav(preset_profile or "healthy")
+    if preset_profile:
+        wav_bytes = generate_synthetic_clinical_wav(preset_profile)
+    elif not wav_bytes:
+        raise ValueError("No audio file provided. Please record your voice or upload a .wav file.")
 
-    try:
-        y, sr = _load_wav_bytes(wav_bytes)
-    except Exception:
-        wav_bytes = generate_synthetic_clinical_wav(preset_profile or "healthy")
-        y, sr = _load_wav_bytes(wav_bytes)
-
+    y, sr = _load_wav_bytes(wav_bytes)
     biomarkers = _extract_acoustic_biomarkers(y, sr)
-    quality_score = float(np.clip(min(biomarkers["duration_sec"] / 2.5, 1.0) * 0.7 + (0.3 if biomarkers["signal_rms"] > 0.01 else 0.1), 0.35, 0.98))
+    quality_score = float(np.clip(min(biomarkers["duration_sec"] / 2.5, 1.0) * 0.7 + (0.3 if biomarkers["signal_rms"] > 0.015 else 0.15), 0.40, 0.98))
 
-    feature_vec = np.array(
-        [[
-            biomarkers["jitter_local_pct"],
-            biomarkers["shimmer_local_pct"],
-            biomarkers["hnr_db"],
-            biomarkers["speech_pause_ratio_pct"],
-            biomarkers["vocal_tremor_index"],
-            biomarkers["f0_std_hz"],
-        ]],
-        dtype=np.float32,
-    )
-
-    model_path = MODELS_DIR / "voice_classifier.joblib"
-    if model_path.exists():
-        bundle = joblib.load(model_path)
+    feature_vec = np.array([[biomarkers["jitter_local_pct"], biomarkers["shimmer_local_pct"], biomarkers["hnr_db"], biomarkers["speech_pause_ratio_pct"], biomarkers["vocal_tremor_index"], biomarkers["f0_std_hz"]]], dtype=np.float32)
+    bundle = load_joblib_bundle("voice_classifier.joblib")
+    if bundle is not None:
         probs_arr = bundle["model"].predict_proba(feature_vec)[0]
-        classes = bundle["classes"]
-        probs = {cls: round(float(p) * 100.0, 2) for cls, p in zip(classes, probs_arr)}
+        probs = {cls: round(float(p) * 100.0, 2) for cls, p in zip(bundle["classes"], probs_arr)}
     else:
         pd_logit = (biomarkers["jitter_local_pct"] - 0.65) * 2.1 + (biomarkers["shimmer_local_pct"] - 3.1) * 0.45 + (20.5 - biomarkers["hnr_db"]) * 0.22
         ad_logit = (biomarkers["speech_pause_ratio_pct"] - 16.0) * 0.14
@@ -261,12 +253,4 @@ def analyze_voice_sample(wav_bytes: Optional[bytes] = None, preset_profile: Opti
     else:
         interp = f"Voice biomarkers are stable with strong harmonic structure (HNR {biomarkers['hnr_db']} dB) and normal jitter/shimmer bounds."
 
-    return {
-        "modality": "voice",
-        "quality_score": round(quality_score, 2),
-        "probabilities": probs,
-        "biomarkers": biomarkers,
-        "shap_contributions": shap_contributions,
-        "visual_xai_base64": _render_voice_xai_image(y, sr, biomarkers),
-        "interpretation": interp,
-    }
+    return {"modality": "voice", "quality_score": round(quality_score, 2), "probabilities": probs, "biomarkers": biomarkers, "shap_contributions": shap_contributions, "visual_xai_base64": _render_voice_xai_image(y, sr, biomarkers), "interpretation": interp}
