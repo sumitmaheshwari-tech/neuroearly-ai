@@ -1,20 +1,36 @@
 import json
+import os
 import sqlite3
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-DB_PATH = Path(__file__).resolve().parent.parent / "neuroearly_clinical.db"
+if os.environ.get("VERCEL"):
+    DB_PATH = Path(tempfile.gettempdir()) / "neuroearly_clinical.db"
+else:
+    DB_PATH = Path(__file__).resolve().parent.parent / "neuroearly_clinical.db"
+
+_DB_INITIALIZED = False
 
 
-def get_connection() -> sqlite3.Connection:
+def _raw_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     return conn
 
 
+def get_connection() -> sqlite3.Connection:
+    global _DB_INITIALIZED
+    if not _DB_INITIALIZED or not DB_PATH.exists():
+        init_db()
+    return _raw_connection()
+
+
 def init_db() -> None:
-    conn = get_connection()
+    global _DB_INITIALIZED
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = _raw_connection()
     cur = conn.cursor()
 
     cur.execute(
@@ -51,12 +67,14 @@ def init_db() -> None:
         """
     )
 
+    # Seed realistic longitudinal patient cohorts if database is empty
     cur.execute("SELECT COUNT(*) as cnt FROM patients")
     if cur.fetchone()["cnt"] == 0:
         _seed_demo_cohorts(cur)
 
     conn.commit()
     conn.close()
+    _DB_INITIALIZED = True
 
 
 def _seed_demo_cohorts(cur: sqlite3.Cursor) -> None:
@@ -104,6 +122,7 @@ def _seed_demo_cohorts(cur: sqlite3.Cursor) -> None:
     )
 
     visits = [
+        # PT-101: 3 longitudinal visits showing Early MCI progression
         (
             "PT-101",
             "Visit 1 (Baseline - 12m ago)",
@@ -154,6 +173,7 @@ def _seed_demo_cohorts(cur: sqlite3.Cursor) -> None:
             ]),
             json.dumps({"recommended_modality": "complete", "reason": "All 4 modalities captured. Recommend blood p-tau217 & specialist consult."}),
         ),
+        # PT-102: 3 longitudinal visits showing Prodromal Parkinson's progression
         (
             "PT-102",
             "Visit 1 (Baseline - 9m ago)",
@@ -187,6 +207,7 @@ def _seed_demo_cohorts(cur: sqlite3.Cursor) -> None:
             ]),
             json.dumps({"recommended_modality": "mri", "reason": "Add Structural MRI / DaTscan evaluation to rule out secondary parkinsonism."}),
         ),
+        # PT-103: MS Screening
         (
             "PT-103",
             "Visit 1 (Multimodal MRI + Motor Screen)",
@@ -203,6 +224,7 @@ def _seed_demo_cohorts(cur: sqlite3.Cursor) -> None:
             ]),
             json.dumps({"recommended_modality": "voice", "reason": "Add syllable repetition voice check to assess cerebellar/bulbar speech timing."}),
         ),
+        # PT-104: Healthy Control
         (
             "PT-104",
             "Visit 1 (Annual Baseline)",

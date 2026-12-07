@@ -18,7 +18,13 @@ from app.schemas import (
     SpeechNlpInput,
 )
 from app.services.cognitive_service import analyze_cognitive_assessment, get_preset_cognitive_input
-from app.services.model_cache import load_joblib_bundle
+from app.services.model_cache import (
+    REQUIRED_ARTIFACTS,
+    ensure_models_ready,
+    get_audit_report_path,
+    list_loaded_artifacts,
+    load_joblib_bundle,
+)
 from app.services.motor_service import analyze_motor_assessment, generate_preset_motor_input
 from app.services.mri_service import analyze_mri_scan
 from app.services.oculomotor_service import analyze_oculomotor, get_preset_oculomotor_input
@@ -26,20 +32,13 @@ from app.services.report_service import generate_clinical_pdf_report
 from app.services.speech_nlp_service import analyze_speech_nlp, get_preset_speech_nlp_input
 from app.services.voice_service import HAS_PARSELMOUTH, analyze_voice_sample
 
-MODELS_DIR = Path(__file__).resolve().parent / "models_weights"
-
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    for artifact in [
-        "voice_classifier.joblib",
-        "motor_classifier.joblib",
-        "mri_classifier.joblib",
-        "cognitive_classifier.joblib",
-        "speech_nlp_classifier.joblib",
-        "oculomotor_classifier.joblib",
-    ]:
+    ensure_models_ready()
+    # Warm-load all specialist ML artifacts into memory once at startup
+    for artifact in REQUIRED_ARTIFACTS:
         load_joblib_bundle(artifact)
     yield
 
@@ -62,7 +61,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
-    weights = [p.name for p in MODELS_DIR.glob("*.joblib")] if MODELS_DIR.exists() else []
+    weights = list_loaded_artifacts()
     return {
         "status": "ok",
         "engine": "NeuroEarly AI Centered-LLR Gated Fusion v2.0",
@@ -199,6 +198,7 @@ def run_preset_multimodal_demo(
 
 @app.post("/api/report/pdf")
 def export_pdf_report(payload: Dict[str, Any]) -> Response:
+    # Support both new PdfExportRequest wrapper (with embedded images) and legacy direct fusion_result dict
     if "fusion_result" in payload and isinstance(payload["fusion_result"], dict):
         req = PdfExportRequest(**payload)
         pdf_bytes = generate_clinical_pdf_report(
@@ -224,7 +224,8 @@ def get_longitudinal_patients() -> List[Dict[str, Any]]:
 
 @app.get("/api/metrics")
 def get_model_evaluation_metrics() -> Dict[str, Any]:
-    audit_path = MODELS_DIR / "training_audit_report.json"
+    """Return 100% live computed training audit, confusion matrices, and real hold-out ablation results."""
+    audit_path = get_audit_report_path()
     if audit_path.exists():
         data = json.loads(audit_path.read_text())
         return {

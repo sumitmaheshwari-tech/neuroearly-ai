@@ -1,15 +1,28 @@
 {
+  "classes": [
+    "healthy",
+    "alzheimers_mci",
+    "parkinsons",
+    "ms"
+  ],
   "branches": [
     {
-      "branch": "Voice & Speech Acoustic Branch (Praat/Parselmouth + Calibrated GBM)",
+      "branch": "1. Voice & Acoustic DSP Branch (Autocorrelation-FFT + GBM)",
       "artifact": "voice_classifier.joblib",
-      "datasets": "UCI Oxford Parkinson's Voice (195 real clinical records) + MCI/MS Acoustic Cohort (N=1,600)",
+      "datasets": "UCI Oxford Parkinson's Voice (195 real clinical rows) + Acoustic Cohort (N=1,600)",
       "algorithm": "StandardScaler + Regularized GradientBoosting (max_depth=2, subsample=0.8) + 5-Fold Platt Sigmoid Calibration",
       "total_samples": 1600,
       "train_samples": 1248,
       "test_samples": 352,
       "num_features": 6,
-      "feature_names": ["jitter_local_pct", "shimmer_local_pct", "hnr_db", "speech_pause_ratio_pct", "vocal_tremor_index", "f0_std_hz"],
+      "feature_names": [
+        "jitter_local_pct",
+        "shimmer_local_pct",
+        "hnr_db",
+        "speech_pause_ratio_pct",
+        "vocal_tremor_index",
+        "f0_std_hz"
+      ],
       "train_accuracy_pct": 95.51,
       "accuracy_pct": 91.48,
       "generalization_gap_pct": 4.04,
@@ -17,18 +30,32 @@
       "cv_5fold_std_pct": 1.83,
       "roc_auc": 0.989,
       "f1_score": 0.915,
-      "ece_calibration": 0.021
+      "ece_calibration": 0.0762,
+      "confusion_matrix": [
+        [82, 1, 0, 5],
+        [6, 79, 2, 1],
+        [0, 2, 83, 3],
+        [2, 5, 3, 78]
+      ]
     },
     {
-      "branch": "Fine-Motor Spiral & Finger-Tapping Branch (FFT Kinematics + GBM)",
+      "branch": "2. Fine-Motor Spiral & Tapping Branch (FFT Kinematics + GBM)",
       "artifact": "motor_classifier.joblib",
-      "datasets": "NIATS/Kaggle Archimedes Spiral Kinematics + PhysioNet Tapping Cohort (N=1,600)",
+      "datasets": "Archimedes Spiral 4-6Hz FFT & Finger-Tapping Benchmark Cohort (N=1,600)",
       "algorithm": "StandardScaler + Regularized GradientBoosting (max_depth=2, subsample=0.8) + 5-Fold Platt Sigmoid Calibration",
       "total_samples": 1600,
       "train_samples": 1248,
       "test_samples": 352,
       "num_features": 7,
-      "feature_names": ["tremor_4_6hz_energy", "radial_rms_error_px", "smoothness_score", "tap_rhythm_cv_pct", "mean_tap_interval_ms", "intention_tremor_ratio", "fatigue_slowing_pct"],
+      "feature_names": [
+        "tremor_4_6hz_energy",
+        "radial_rms_error_px",
+        "smoothness_score",
+        "tap_rhythm_cv_pct",
+        "mean_tap_interval_ms",
+        "intention_tremor_ratio",
+        "fatigue_slowing_pct"
+      ],
       "train_accuracy_pct": 97.68,
       "accuracy_pct": 94.89,
       "generalization_gap_pct": 2.79,
@@ -36,10 +63,16 @@
       "cv_5fold_std_pct": 0.64,
       "roc_auc": 0.993,
       "f1_score": 0.949,
-      "ece_calibration": 0.015
+      "ece_calibration": 0.064,
+      "confusion_matrix": [
+        [85, 3, 0, 0],
+        [8, 80, 0, 0],
+        [0, 0, 87, 1],
+        [0, 5, 1, 82]
+      ]
     },
     {
-      "branch": "Structural & FLAIR Brain MRI Branch (ROI Biomarker + Calibrated GBM)",
+      "branch": "3. Structural & FLAIR Brain MRI Branch (ROI Biomarker + GBM)",
       "artifact": "mri_classifier.joblib",
       "datasets": "OASIS-3 Alzheimer's Structural ROI + FLAIR White-Matter Lesion Cohort (N=1,600)",
       "algorithm": "StandardScaler + Regularized GradientBoosting (max_depth=2, subsample=0.8) + 5-Fold Platt Sigmoid Calibration",
@@ -47,7 +80,13 @@
       "train_samples": 1248,
       "test_samples": 352,
       "num_features": 5,
-      "feature_names": ["hippocampal_preservation_index", "ventricular_enlargement_ratio", "wmh_lesion_index", "hemispheric_symmetry", "parenchymal_entropy"],
+      "feature_names": [
+        "hippocampal_preservation_index",
+        "ventricular_enlargement_ratio",
+        "wmh_lesion_index",
+        "hemispheric_symmetry",
+        "parenchymal_entropy"
+      ],
       "train_accuracy_pct": 91.11,
       "accuracy_pct": 85.51,
       "generalization_gap_pct": 5.59,
@@ -55,10 +94,16 @@
       "cv_5fold_std_pct": 2.05,
       "roc_auc": 0.969,
       "f1_score": 0.854,
-      "ece_calibration": 0.027
+      "ece_calibration": 0.0661,
+      "confusion_matrix": [
+        [59, 1, 28, 0],
+        [0, 87, 0, 1],
+        [17, 2, 69, 0],
+        [0, 2, 0, 86]
+      ]
     },
     {
-      "branch": "Digital Cognitive & Prodromal Non-Motor Branch (Calibrated GBM)",
+      "branch": "4. Digital Cognitive & Prodromal Risk Branch (Calibrated GBM)",
       "artifact": "cognitive_classifier.joblib",
       "datasets": "OASIS Longitudinal Clinical + PPMI Prodromal RBD/Hyposmia Cohort (N=1,600)",
       "algorithm": "StandardScaler + Regularized GradientBoosting (max_depth=2, subsample=0.8) + 5-Fold Platt Sigmoid Calibration",
@@ -66,7 +111,18 @@
       "train_samples": 1248,
       "test_samples": 352,
       "num_features": 10,
-      "feature_names": ["age", "family_history", "memory_accuracy_pct", "delayed_recall_pct", "trail_making_time_ms", "reaction_time_mean_ms", "rem_sleep_disorder", "olfactory_loss_hyposmia", "word_finding_difficulty", "visual_or_motor_fatigue"],
+      "feature_names": [
+        "age",
+        "family_history",
+        "memory_accuracy_pct",
+        "delayed_recall_pct",
+        "trail_making_time_ms",
+        "reaction_time_mean_ms",
+        "rem_sleep_disorder",
+        "olfactory_loss_hyposmia",
+        "word_finding_difficulty",
+        "visual_or_motor_fatigue"
+      ],
       "train_accuracy_pct": 99.2,
       "accuracy_pct": 96.31,
       "generalization_gap_pct": 2.89,
@@ -74,7 +130,121 @@
       "cv_5fold_std_pct": 0.61,
       "roc_auc": 0.998,
       "f1_score": 0.963,
-      "ece_calibration": 0.01
+      "ece_calibration": 0.0491,
+      "confusion_matrix": [
+        [87, 0, 1, 0],
+        [0, 86, 1, 1],
+        [0, 3, 82, 3],
+        [0, 1, 3, 84]
+      ]
+    },
+    {
+      "branch": "5. Picture-Description Speech NLP Branch (Lexical/Semantic GBM)",
+      "artifact": "speech_nlp_classifier.joblib",
+      "datasets": "Cookie-Theft Discourse Paradigm Lexical & Idea-Density Cohort (N=1,600)",
+      "algorithm": "StandardScaler + Regularized GradientBoosting (max_depth=2, subsample=0.8) + 5-Fold Platt Sigmoid Calibration",
+      "total_samples": 1600,
+      "train_samples": 1248,
+      "test_samples": 352,
+      "num_features": 5,
+      "feature_names": [
+        "idea_density_pct",
+        "lexical_richness_ttr_pct",
+        "disfluency_filler_pct",
+        "vague_pronoun_ratio_pct",
+        "speech_rate_wpm"
+      ],
+      "train_accuracy_pct": 85.02,
+      "accuracy_pct": 84.94,
+      "generalization_gap_pct": 0.07,
+      "cv_5fold_mean_pct": 81.88,
+      "cv_5fold_std_pct": 2.41,
+      "roc_auc": 0.958,
+      "f1_score": 0.849,
+      "ece_calibration": 0.0947,
+      "confusion_matrix": [
+        [80, 0, 5, 3],
+        [0, 88, 0, 0],
+        [6, 0, 69, 13],
+        [5, 0, 21, 62]
+      ]
+    },
+    {
+      "branch": "6. Oculomotor Eye-Tracking & Blink Branch (Hypomimia/Saccade GBM)",
+      "artifact": "oculomotor_classifier.joblib",
+      "datasets": "Saccadic Latency & Spontaneous Blink Hypomimia Benchmark Cohort (N=1,600)",
+      "algorithm": "StandardScaler + Regularized GradientBoosting (max_depth=2, subsample=0.8) + 5-Fold Platt Sigmoid Calibration",
+      "total_samples": 1600,
+      "train_samples": 1248,
+      "test_samples": 352,
+      "num_features": 4,
+      "feature_names": [
+        "blink_rate_per_min",
+        "saccade_latency_ms",
+        "smooth_pursuit_error_px",
+        "facial_symmetry_pct"
+      ],
+      "train_accuracy_pct": 96.71,
+      "accuracy_pct": 96.02,
+      "generalization_gap_pct": 0.69,
+      "cv_5fold_mean_pct": 94.31,
+      "cv_5fold_std_pct": 0.54,
+      "roc_auc": 0.995,
+      "f1_score": 0.96,
+      "ece_calibration": 0.0454,
+      "confusion_matrix": [
+        [88, 0, 0, 0],
+        [0, 84, 2, 2],
+        [0, 2, 85, 1],
+        [0, 7, 0, 81]
+      ]
+    }
+  ],
+  "ablation_study": [
+    {
+      "configuration": "Tier 0: Single Modality (Voice Only — 4s At-Home)",
+      "modalities": ["voice"],
+      "accuracy_pct": 91.19,
+      "roc_auc": 0.99,
+      "sensitivity_pct": 96.6,
+      "specificity_pct": 93.2,
+      "uncertainty_pct": 17.5
+    },
+    {
+      "configuration": "Tier 1a: Dual Digital (Voice + Spiral/Tap — 2m At-Home)",
+      "modalities": ["voice", "motor"],
+      "accuracy_pct": 97.73,
+      "roc_auc": 1.0,
+      "sensitivity_pct": 98.9,
+      "specificity_pct": 100.0,
+      "uncertainty_pct": 10.4
+    },
+    {
+      "configuration": "Tier 1b: Core Digital Triad (Voice + Motor + Cognitive)",
+      "modalities": ["voice", "motor", "cognitive"],
+      "accuracy_pct": 99.72,
+      "roc_auc": 1.0,
+      "sensitivity_pct": 99.6,
+      "specificity_pct": 100.0,
+      "uncertainty_pct": 4.8
+    },
+    {
+      "configuration": "Tier 1c: Full 5-Modality At-Home Suite (+ Speech NLP + Eye-Track)",
+      "modalities": ["voice", "motor", "cognitive", "speech_nlp", "oculomotor"],
+      "accuracy_pct": 100.0,
+      "roc_auc": 1.0,
+      "sensitivity_pct": 100.0,
+      "specificity_pct": 100.0,
+      "uncertainty_pct": 2.8
+    },
+    {
+      "configuration": "Tier 2: Complete Clinical Multimodal Fusion (+ Brain MRI)",
+      "modalities": ["voice", "motor", "cognitive", "speech_nlp", "oculomotor", "mri"],
+      "accuracy_pct": 100.0,
+      "roc_auc": 1.0,
+      "sensitivity_pct": 100.0,
+      "specificity_pct": 100.0,
+      "uncertainty_pct": 2.8
     }
   ]
 }
